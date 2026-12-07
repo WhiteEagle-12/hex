@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 project(hexspeech LANGUAGES C CXX)
 
 include(FetchContent)
+include(ExternalProject)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Link Whisper and ggml into the JNI library" FORCE)
 set(WHISPER_BUILD_TESTS OFF CACHE BOOL "")
 set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "")
@@ -35,23 +36,54 @@ FetchContent_Declare(whisper_cpp
           COMMAND ${PATCH_EXECUTABLE} -p1 -N -t -F0 -i ${CMAKE_CURRENT_LIST_DIR}/whisper-language-choice.patch)
 FetchContent_MakeAvailable(whisper_cpp)
 
-add_library(hexspeech SHARED hexspeech.cpp)
-target_compile_features(hexspeech PRIVATE cxx_std_17)
-target_link_libraries(hexspeech PRIVATE whisper android log)
-target_link_options(hexspeech PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
-add_custom_command(TARGET hexspeech POST_BUILD VERBATIM
-    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexspeech> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
+# The second copy below builds Whisper and ggml again through this file, stopping here.
+if(HEX_SPEECH_DEPS_ONLY)
+    return()
+endif()
 
-# Faster English dictation (Labs): transcribe.cpp at the commit desktop Hex pins, in a library of its own,
-# libhexenglish.so, loaded only when that switch is on. It vendors its own ggml, which builds whisper.cpp's targets'
-# names, so it is a separate CMake build. The same patch keeps ggml_abort in process, and a second one leaves only
-# Parakeet in transcribe.cpp's model registry, so the linker drops the other families. Either failing to apply fails
-# the build.
-include(ExternalProject)
+function(hexspeech_library name)
+    add_library(${name} SHARED hexspeech.cpp)
+    target_compile_features(${name} PRIVATE cxx_std_17)
+    target_link_libraries(${name} PRIVATE ${ARGN} android log)
+    target_link_options(${name} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+    add_custom_command(TARGET ${name} POST_BUILD VERBATIM
+        COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:${name}> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
+endfunction()
+
+# Runs on any arm64 processor.
+hexspeech_library(hexspeech whisper)
+
+# libhexspeech_v82: the same library with ggml's CPU code built for ARMv8.2 with dot-product instructions,
+# which Whisper.kt loads only when /proc/self/auxv reports them.
+set(HEX_SPEECH_V82_ARCH armv8.2-a+dotprod CACHE STRING "GGML_CPU_ARM_ARCH of libhexspeech_v82")
+set(v82 ${CMAKE_CURRENT_BINARY_DIR}/v82)
+set(v82_archives ${v82}/libwhisper.a ${v82}/libggml.a ${v82}/libggml-cpu.a ${v82}/libggml-base.a)
+set(v82_args -DHEX_SPEECH_DEPS_ONLY=ON -DGGML_CPU_ARM_ARCH=${HEX_SPEECH_V82_ARCH}
+    -DFETCHCONTENT_SOURCE_DIR_WHISPER_CPP=${whisper_cpp_SOURCE_DIR} -DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${v82})
+foreach(var CMAKE_TOOLCHAIN_FILE CMAKE_BUILD_TYPE CMAKE_MAKE_PROGRAM ANDROID_ABI ANDROID_PLATFORM ANDROID_NDK ANDROID_STL
+        ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES ANDROID_USE_LEGACY_TOOLCHAIN_FILE)
+    if(DEFINED ${var})
+        list(APPEND v82_args -D${var}=${${var}})
+    endif()
+endforeach()
+ExternalProject_Add(hexspeech_v82_deps
+    SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}
+    BINARY_DIR ${v82}/build
+    CMAKE_ARGS ${v82_args}
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target whisper
+    BUILD_ALWAYS ON
+    INSTALL_COMMAND ""
+    BUILD_BYPRODUCTS ${v82_archives})
+hexspeech_library(hexspeech_v82 -Wl,--start-group ${v82_archives} -Wl,--end-group)
+target_include_directories(hexspeech_v82 PRIVATE ${whisper_cpp_SOURCE_DIR}/include ${whisper_cpp_SOURCE_DIR}/ggml/include)
+add_dependencies(hexspeech_v82 hexspeech_v82_deps)
+
+# Faster English dictation (Parakeet) & 14-language speech model (Cohere Transcribe 2 Nano) via transcribe.cpp 0.6.0
+# at the commit desktop Hex 3.7.0 pins, in libhexenglish.so, loaded only when one of those switches is on.
 set(HEXENGLISH_FLAGS "-fvisibility=hidden -ffunction-sections -fdata-sections")
 ExternalProject_Add(transcribe_cpp
-    URL https://codeload.github.com/anomalyco/transcribe.cpp/tar.gz/60bed89dab84f7c1fddc3a17ad7fa8a27ddfba19
-    URL_HASH SHA256=45dbe23f9d061ba9182ff93770c61fa608cd53c8f3b6503c4efca1c9fd1045f6
+    URL https://codeload.github.com/anomalyco/transcribe.cpp/tar.gz/5c01a045f55ba0068b61f1a82a2628aa7bf8919f
+    URL_HASH SHA256=911004bff25115288278e336c072498d53fc09841a85b2a1e02545fd85eb8bda
     TLS_VERIFY ON
     DOWNLOAD_EXTRACT_TIMESTAMP ON
     PATCH_COMMAND ${PATCH_EXECUTABLE} -p1 -N -t -F0 -i ${CMAKE_CURRENT_LIST_DIR}/ggml-no-debugger.patch
@@ -78,3 +110,12 @@ target_link_libraries(hexenglish PRIVATE -Wl,--start-group ${BINARY_DIR}/src/lib
 target_link_options(hexenglish PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
 add_custom_command(TARGET hexenglish POST_BUILD VERBATIM
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexenglish> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
+
+# Labs › Smart context autocorrect (HexTypingLM-38M): mmap-backed Q8_0 Llama-GQA engine with runtime ARMv8.2 dotprod.
+add_library(hextypinglm SHARED hextypinglm.cpp)
+target_compile_features(hextypinglm PRIVATE cxx_std_17)
+target_compile_options(hextypinglm PRIVATE -O3)
+target_link_libraries(hextypinglm PRIVATE log)
+target_link_options(hextypinglm PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+add_custom_command(TARGET hextypinglm POST_BUILD VERBATIM
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hextypinglm> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)

@@ -71,6 +71,46 @@ internal class AdaptiveTouch(model: AdaptiveTouchModel = AdaptiveTouchModel()) {
     /** Whether your own centres are in use on the current key plane. */
     val isActive get() = plane?.let { p -> model.contexts.any { it.geometry == p.key && it.inUse } } == true
 
+    /** Labs › Keyboard › Shift key targets (#3495): once Adaptive touch has an active profile on [grid],
+     * a tap within 0.2 key pitch of a neighbouring letter's hit frame snaps to that neighbour when its
+     * personal centre (at 0.75x learned offset) fits better by at least 0.5 nats. Key centres never move. */
+    fun adaptiveHitTest(hit: Char, x: Double, y: Double, grid: KeyGrid): Char {
+        val p = grid.plane ?: return hit
+        sync(grid)
+        val c = model.contexts.indexOfFirst { it.geometry == p.key && it.inUse && it.hasSnapshot }
+        if (c < 0 || grid.pitchX <= 0.0 || grid.pitchY <= 0.0) return hit
+        val lower = hit.lowercaseChar()
+        val hitSlot = p.slotFor(lower, x, y)
+        if (hitSlot < 0 || p.duplicated[hitSlot]) return hit
+        val sx = grid.spreadX; val sy = grid.verticalSpread
+        if (sx <= 0.0 || sy <= 0.0) return hit
+        fun shiftedCost(slot: Int): Double {
+            val cap = p.caps[slot]
+            val w = cap.right - cap.left; val h = cap.bottom - cap.top
+            val cx = (cap.left + cap.right) / 2.0 + 0.75 * model.offsetX(c, slot) * w
+            val cy = cap.centreY + 0.75 * model.offsetY(c, slot) * h
+            val dx = (x - cx) / sx; val dy = (y - cy) / sy
+            return 0.5 * (dx * dx + dy * dy)
+        }
+        val hitCost = shiftedCost(hitSlot)
+        val cushionX = 0.2 * grid.pitchX
+        val cushionY = 0.2 * grid.pitchY
+        var bestSlot = hitSlot
+        var bestGain = 0.5
+        for (s in p.letters.indices) {
+            if (s == hitSlot || p.duplicated[s]) continue
+            val cell = p.cells[s]
+            val dxEdge = max(cell.left - x, max(0.0, x - cell.right))
+            val dyEdge = max(cell.top - y, max(0.0, y - cell.bottom))
+            if (dxEdge > cushionX || dyEdge > cushionY) continue
+            val gain = hitCost - shiftedCost(s)
+            if (gain >= bestGain) { bestGain = gain; bestSlot = s }
+        }
+        if (bestSlot == hitSlot) return hit
+        val chosen = p.letters[bestSlot]
+        return if (hit.isUpperCase()) chosen.uppercaseChar() else chosen
+    }
+
     /** For Settings: the most labelled taps on one key plane, and whether any plane reads your own centres. */
     val taps get() = model.contexts.maxOf { it.accepted }
     val anyActive get() = model.contexts.any { it.inUse }

@@ -117,6 +117,8 @@ class MainActivity : ComponentActivity() {
         refresh()
         ModelStore.small.refresh(this)
         ModelStore.english.refresh(this)
+        ModelStore.cohereNano.refresh(this)
+        ModelStore.typingLm.refresh(this)
         setContent {
             HexTheme {
                 BackHandler(page == 2) { go(1) }
@@ -176,6 +178,11 @@ class MainActivity : ComponentActivity() {
         super.onResume(); refresh(); Updates.appOpened(this)
         // Labs › Pick the English model for this phone acts here, on a Hex screen, never from the keyboard.
         ModelChoiceStore(this).opened()
+        // Labs › Smart context autocorrect: auto-download HexTypingLM-38M over unmetered Wi-Fi when enabled (#3531).
+        if (typing.smartContextAutocorrect && !typing.smartContextRemoved &&
+            ModelStore.typingLm.installed(this) == null && unmeteredNetwork(this) == true) {
+            ModelStore.typingLm.download(this)
+        }
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)

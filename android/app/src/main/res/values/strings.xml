@@ -442,4 +442,12 @@
     <string name="quick_hint">Speak, then tap Finish dictation</string>
     <string name="quick_copied">Copied. Paste it where you were typing.</string>
     <string name="quick_close">Close</string>
+    <string name="cohere_nano">14-language speech model</string>
+    <string name="cohere_nano_detail">Uses Cohere Transcribe 2 Nano (%1$d MB) on this phone for English, Spanish, French, German, Italian, Portuguese, Dutch, Polish and more.</string>
+    <string name="smart_context">Smart context autocorrect</string>
+    <string name="smart_context_detail">Uses an on-device language model (%1$d MB) to improve autocorrect and swipe typing from sentence context.</string>
+    <string name="adaptive_hit_test">Shift key targets</string>
+    <string name="adaptive_hit_test_detail">Moves each key’s tap area slightly to match where your thumbs land.</string>
+    <string name="flush_bottom">No gap under the keys</string>
+    <string name="flush_bottom_detail">Ends the bottom row right above the system bar.</string>
 </resources>

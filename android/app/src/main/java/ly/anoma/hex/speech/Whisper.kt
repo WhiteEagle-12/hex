@@ -7,6 +7,9 @@ import android.util.Log
 import ly.anoma.hex.BuildConfig
 import ly.anoma.hex.typing.TypingModel
 import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.time.LocalDate
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -65,8 +68,9 @@ internal object SpeechModel {
     private var handle = 0L
     /** The loaded model: the downloaded file's path, "" for the bundled one, null for none. */
     private var loaded: String? = null
-    /** Faster English dictation's session, while it is the model loaded. */
+    /** Faster English or Cohere Transcribe 2 Nano session (libhexenglish.so), while one is loaded. */
     private var english = 0L
+    private var englishPath: String? = null
     /** Whether libhexenglish.so has been loaded in this process: until then nothing touches [Parakeet]. */
     @Volatile private var englishUsed = false
     /** Android's available memory below which an English dictation keeps today's model, when that is the one loaded,
@@ -113,7 +117,12 @@ internal object SpeechModel {
 
     @Synchronized fun prepare(app: Context, engine: Engine): Boolean {
         val before = opened
-        if (engine == Engine.Standard || openEnglish(app) != null) { load(app); ensurePool() }
+        val store = when (engine) {
+            Engine.English -> ModelStore.english
+            Engine.CohereNano -> ModelStore.cohereNano
+            Engine.Standard -> null
+        }
+        if (store == null || openTranscribe(app, store) != null) { load(app); ensurePool() }
         keep()
         return opened != before
     }
@@ -141,7 +150,8 @@ internal object SpeechModel {
         val before = opened
         decodeAt = 0L; decodeCpu = -1L; whisperRan = false
         val decoded = transcribe(engineFor(options), pcm, count, { abandoned == job },
-            english = { audio, n -> openEnglish(app) ?: decodeEnglish(app, audio, n, options.recognitionHints, job) },
+            english = { audio, n -> openTranscribe(app, ModelStore.english) ?: decodeEnglish(app, audio, n, options.recognitionHints, job) },
+            cohere = { audio, n -> openTranscribe(app, ModelStore.cohereNano) ?: decodeCohereNano(audio, n, options, job) },
             standard = { audio, n -> decodeStandard(app, audio, n, options.languages.joinToString(",") { it.code }, options.translate,
                 whisperPrompt(options.recognitionHints), job) })
         val ended = System.nanoTime()
@@ -166,7 +176,7 @@ internal object SpeechModel {
 
     private fun decodeEnglish(app: Context, pcm: ShortArray, count: Int, vocabulary: List<String>, job: Long): EnglishResult {
         decodeStarts()
-        return Parakeet.decode(english, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), job)
+        return Parakeet.decode(english, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), null, job)
             ?.decodeToString()?.let { decoded ->
                 // A formatting step never costs a dictation: if it fails, the model's text goes out as it came.
                 try {
@@ -182,6 +192,24 @@ internal object SpeechModel {
                     Log.w("HexSpeech", "numbers as digits skipped: ${e.javaClass.simpleName}")
                     text
                 }
+            }?.trim()
+            ?.let(EnglishResult::Text) ?: EnglishResult.Failed
+    }
+
+    private fun decodeCohereNano(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): EnglishResult {
+        decodeStarts()
+        val lang = if (options.candidates.size > 1) null else options.spoken.code
+        val vocab = options.recognitionHints
+        return Parakeet.decode(english, pcm, count, vocab.takeIf { it.isNotEmpty() }?.toTypedArray(), lang, job)
+            ?.decodeToString()?.substringBefore('\n')?.let { text ->
+                if (options.spoken == DictationLanguage.English && options.candidates.size <= 1) {
+                    try {
+                        SpokenNumbers.digits(text, vocab)
+                    } catch (e: Exception) {
+                        Log.w("HexSpeech", "numbers as digits skipped: ${e.javaClass.simpleName}")
+                        text
+                    }
+                } else text
             }?.trim()
             ?.let(EnglishResult::Text) ?: EnglishResult.Failed
     }
@@ -239,7 +267,7 @@ internal object SpeechModel {
      * runs it (its own thread count, SentenceEnds included); null when that model isn't downloaded or failed. Opening it
      * frees today's model, as a dictation would; the timing starts once it is open. */
     @Synchronized fun measureEnglish(app: Context, pcm: ShortArray, job: Long): Measured? {
-        if (ModelStore.english.installed(app) == null || openEnglish(app) != null) return null
+        if (ModelStore.english.installed(app) == null || openTranscribe(app, ModelStore.english) != null) return null
         val cpu = android.os.Process.getElapsedCpuTime()
         val started = System.nanoTime()
         val result = decodeEnglish(app, pcm, pcm.size, emptyList(), job)
@@ -286,13 +314,12 @@ internal object SpeechModel {
 
     private fun unload() { if (handle != 0L) Whisper.free(handle); handle = 0L; loaded = null }
 
-    /** Opens Faster English dictation's model, freeing today's; null when it is ready, else why it can't run. Its file is
-     * hashed once per process ([ModelStore.verified]): one that is missing or fails goes unused, silently. */
-    private fun openEnglish(app: Context): EnglishResult.Unavailable? {
-        if (english != 0L) return null
-        val file = ModelStore.english.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
+    /** Opens a transcribe.cpp model (Parakeet or Cohere Transcribe 2 Nano), freeing any other loaded model. */
+    private fun openTranscribe(app: Context, store: ModelStore): EnglishResult.Unavailable? {
+        val file = store.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
+        if (english != 0L && englishPath == file.absolutePath) return null
         if (shortOfMemory(app)) return EnglishResult.Unavailable(Unready.LowMemory)
-        unload()
+        unload(); freeEnglish()
         val loadedSession = try {
             Parakeet.load(file.absolutePath, threads)
         } catch (_: UnsatisfiedLinkError) {
@@ -303,11 +330,12 @@ internal object SpeechModel {
             return EnglishResult.Unavailable(if (Parakeet.outOfMemory()) Unready.LowMemory else Unready.LoadFailed)
         }
         english = loadedSession
+        englishPath = file.absolutePath
         englishUsed = true
         return null
     }
 
-    private fun freeEnglish() { if (english != 0L) Parakeet.free(english); english = 0L }
+    private fun freeEnglish() { if (english != 0L) Parakeet.free(english); english = 0L; englishPath = null }
 
     private fun shortOfMemory(app: Context): Boolean {
         // Debug builds only: "adb shell setprop log.tag.HexLowMemory DEBUG" acts out a shortage, to see the fallback.
@@ -338,7 +366,7 @@ internal fun fastCoreMask(capacities: List<Int?>): Long {
 }
 
 internal object Whisper {
-    init { System.loadLibrary("hexspeech") }
+    init { SpeechLibrary.load() }
     external fun load(assets: AssetManager, file: String?): Long
     external fun free(handle: Long)
     external fun decode(handle: Long, small: Boolean, pcm: ShortArray, count: Int, threads: Int,
@@ -359,4 +387,45 @@ internal object Whisper {
     external fun usableCores(fast: Long, threads: Int): Long
     /** The cores model [handle]'s pool is kept on: -1 for no pool, 0 for any core. */
     external fun poolCores(handle: Long): Long
+}
+
+/** Picks libhexspeech_v82 when the arm64 kernel's AT_HWCAP reports ARMv8.2 dot-product support, else libhexspeech. */
+private object SpeechLibrary {
+    private const val TAG = "HexSpeech"
+    private const val AT_NULL = 0L
+    private const val AT_HWCAP = 16L
+    private val V82 = mapOf("crc32" to (1L shl 7), "atomics" to (1L shl 8), "asimdrdm" to (1L shl 12), "asimddp" to (1L shl 20))
+
+    fun load() {
+        val hwcap = if (System.getProperty("os.arch") == "aarch64") hwcap() else null
+        val missing = if (hwcap == null) null else V82.filterValues { hwcap and it == 0L }.keys
+        if (missing != null && missing.isEmpty()) {
+            try {
+                System.loadLibrary("hexspeech_v82")
+                Log.i(TAG, "libhexspeech_v82 loaded")
+                return
+            } catch (e: UnsatisfiedLinkError) {
+                Log.w(TAG, "libhexspeech_v82 failed, falling back to libhexspeech: ${e.message}")
+            } catch (e: SecurityException) {
+                Log.w(TAG, "libhexspeech_v82 failed, falling back to libhexspeech: ${e.message}")
+            }
+        }
+        System.loadLibrary("hexspeech")
+    }
+
+    private fun hwcap(): Long? = try {
+        val auxv = ByteBuffer.wrap(File("/proc/self/auxv").readBytes()).order(ByteOrder.nativeOrder())
+        var found: Long? = null
+        while (found == null && auxv.remaining() >= 16) {
+            val type = auxv.long
+            val value = auxv.long
+            if (type == AT_NULL) break
+            if (type == AT_HWCAP) found = value
+        }
+        found
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
 }

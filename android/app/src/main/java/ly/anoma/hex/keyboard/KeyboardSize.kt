@@ -45,9 +45,10 @@ internal enum class HoldDelay(val key: String, val millis: kotlin.Long) {
     }
 }
 
-/** The rows one keyboard view was built with: this screen's ([KeyRows]) at [height]. */
-internal class KeySize private constructor(val height: KeyboardHeight, val rows: RowSize) {
+/** The rows one keyboard view was built with: this screen's ([KeyRows]) at [height] and [flushBottom]. */
+internal class KeySize private constructor(val height: KeyboardHeight, val rows: RowSize, val flushBottom: Boolean) {
     companion object {
-        fun of(resources: Resources, height: KeyboardHeight) = KeySize(height, height.of(KeyRows.of(resources)))
+        fun of(resources: Resources, height: KeyboardHeight, flushBottom: Boolean = false) =
+            KeySize(height, height.of(KeyRows.of(resources)), flushBottom)
     }
 }

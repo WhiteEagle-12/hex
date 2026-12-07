@@ -9,7 +9,8 @@ internal object Parakeet {
     external fun outOfMemory(): Boolean
     external fun free(handle: Long)
     /** UTF-8: the text, then one "start\tend\tword" line per word (ms), or null when it failed or [abort] stopped it.
-     * [vocabulary] is the person's own words, in order. */
-    external fun decode(handle: Long, pcm: ShortArray, count: Int, vocabulary: Array<String>?, job: Long): ByteArray?
+     * [vocabulary] is the person's own words, in order. [language] is an ISO-639-1 code (for Cohere Transcribe 2 Nano)
+     * or null for auto-LID / English-only Parakeet. */
+    external fun decode(handle: Long, pcm: ShortArray, count: Int, vocabulary: Array<String>?, language: String? = null, job: Long): ByteArray?
     external fun abort(job: Long)
 }

@@ -71,7 +71,7 @@ Java_ly_anoma_hex_speech_Parakeet_abort(JNIEnv *, jobject, jlong job) { abandone
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jshortArray samples, jint count,
-                                          jobjectArray vocabulary, jlong job) {
+                                          jobjectArray vocabulary, jstring language, jlong job) {
     try {
     auto session = reinterpret_cast<transcribe_session *>(handle);
     if (!session || !samples || count < 1 || count > env->GetArrayLength(samples)) return nullptr;
@@ -96,10 +96,17 @@ Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jsh
     }
     std::vector<const char *> words;
     for (const auto &term : terms) words.push_back(term.c_str());
+    std::string lang;
+    if (language) {
+        const char *chars = env->GetStringUTFChars(language, nullptr);
+        if (chars) { lang = chars; env->ReleaseStringUTFChars(language, chars); }
+        if (env->ExceptionCheck()) return nullptr;
+    }
     transcribe_run_params params;
     transcribe_run_params_init(&params);
     params.vocabulary = words.empty() ? nullptr : words.data();
     params.n_vocabulary = static_cast<int32_t>(words.size());
+    params.language = lang.empty() ? nullptr : lang.c_str();
     // Each word's start and end, for SentenceEnds (Kotlin): the text is the same with or without them, and they cost
     // no measurable time.
     params.timestamps = TRANSCRIBE_TIMESTAMPS_WORD;

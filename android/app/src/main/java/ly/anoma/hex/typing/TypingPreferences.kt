@@ -124,9 +124,9 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(HOLD_CLICK, false)
         set(value) { prefs.edit().putBoolean(HOLD_CLICK, value).apply() }
     /** Labs › Keyboard › Tick while sliding: with Haptics on, a space bar slide (or the Hold space trackpad) ticks for
-     * each character the cursor moves, and a Delete slide for each word its selection gains or loses (#3453). Off by default. */
+     * each character the cursor moves, and a Delete slide for each word its selection gains or loses (#3453). On by default (iOS 1.0.6 parity). */
     var slideTicks: Boolean
-        get() = prefs.getBoolean(SLIDE_TICKS, false)
+        get() = prefs.getBoolean(SLIDE_TICKS, true)
         set(value) { prefs.edit().putBoolean(SLIDE_TICKS, value).apply() }
     /** Labs › Keyboard › Closing quotes take the space: a " or ” typed while a quote is open in the paragraph takes
      * the space before it, however it got there (#3001). Off by default. */
@@ -150,10 +150,27 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(LEARN_WORDS, false)
         set(value) { prefs.edit().putBoolean(LEARN_WORDS, value).apply() }
     /** Labs › Keyboard › Adaptive touch: the decoder reads taps with your own key centres once it has learned them
-     * ([AdaptiveTouch], kept by [AdaptiveTouchStore]). Off by default. */
+     * ([AdaptiveTouch], kept by [AdaptiveTouchStore]). On by default (iOS 1.0.6 parity). */
     var adaptiveTouch: Boolean
-        get() = prefs.getBoolean(ADAPTIVE_TOUCH, false)
+        get() = prefs.getBoolean(ADAPTIVE_TOUCH, true)
         set(value) { prefs.edit().putBoolean(ADAPTIVE_TOUCH, value).apply() }
+    /** Labs › Keyboard › Shift key targets (#3495, #3531): adaptive hit-testing using learned thumb centres. On by default. */
+    var adaptiveTouchHitTest: Boolean
+        get() = prefs.getBoolean(ADAPTIVE_TOUCH_HIT_TEST, true)
+        set(value) { prefs.edit().putBoolean(ADAPTIVE_TOUCH_HIT_TEST, value).apply() }
+    /** Labs › Keyboard › Smart context autocorrect (#3499, #3531, #3532): on-device HexTypingLM-38M neural typing model
+     * for context-aware autocorrect and sentence-aware swipe typing. On by default with automatic Wi-Fi download. */
+    var smartContextAutocorrect: Boolean
+        get() = prefs.getBoolean(SMART_CONTEXT_AUTOCORRECT, true)
+        set(value) { prefs.edit().putBoolean(SMART_CONTEXT_AUTOCORRECT, value).apply() }
+    /** Set when the user manually deletes the typing LM so auto-download waits for a manual tap or re-enable. */
+    var smartContextRemoved: Boolean
+        get() = prefs.getBoolean(SMART_CONTEXT_REMOVED, false)
+        set(value) { prefs.edit().putBoolean(SMART_CONTEXT_REMOVED, value).apply() }
+    /** Labs › Keyboard › No gap under the keys (#3004): bottom row keycaps sit flush with the system bar. Off by default. */
+    var flushBottom: Boolean
+        get() = prefs.getBoolean(FLUSH_BOTTOM, false)
+        set(value) { prefs.edit().putBoolean(FLUSH_BOTTOM, value).apply() }
     /** Labs › Keyboard › Looser fast taps: a tap that comes quickly after the last key is read with a wider spread
      * ([FastTaps], #3232). Off by default. */
     var fastTaps: Boolean
@@ -294,6 +311,10 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val COMPACT_GERMAN = "compactGerman"
         const val LEARN_WORDS = "learnWords"
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
+        const val ADAPTIVE_TOUCH_HIT_TEST = "adaptiveTouchHitTest"
+        const val SMART_CONTEXT_AUTOCORRECT = "smartContextAutocorrect"
+        const val SMART_CONTEXT_REMOVED = "smartContextRemoved"
+        const val FLUSH_BOTTOM = "flushBottom"
         const val FAST_TAPS = "fastTaps"
         const val FAST_TAPS_GAIN = "fastTapsGain"
         const val LETTER_SPACES = "letterSpaces"

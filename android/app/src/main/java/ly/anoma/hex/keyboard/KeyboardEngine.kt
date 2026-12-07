@@ -24,6 +24,7 @@ import ly.anoma.hex.typing.SmartQuotes
 import ly.anoma.hex.typing.SpatialDecoder
 import ly.anoma.hex.typing.Suggestion
 import ly.anoma.hex.typing.SwipeReader
+import ly.anoma.hex.typing.TypingLMSnapshot
 import ly.anoma.hex.typing.TypingModel
 import ly.anoma.hex.typing.TypingPreferences
 import ly.anoma.hex.typing.TypingWord
@@ -98,6 +99,10 @@ internal class KeyboardEngine(
     private val fastTaps: () -> FastTaps? = { null },
     /** Labs › Keyboard › Learn new words: adds a spelling (and its model's language) to Android's personal dictionary. */
     private val learnWord: ((String, String) -> Unit)? = null,
+    /** Labs › Keyboard › Smart context autocorrect: boundary prefetch, non-blocking snapshot, and clear hooks. */
+    private val neuralPrefetch: ((String) -> Unit)? = null,
+    private val neuralSnapshot: ((String) -> TypingLMSnapshot?)? = null,
+    private val neuralClear: (() -> Unit)? = null,
 ) {
     private companion object {
         /** The fix and the decoder's readings wait for this pause in typing: working them out costs a
@@ -535,6 +540,7 @@ internal class KeyboardEngine(
                         it.addsCapitals = feedback.autoCapitalize
                         it.adaptive = adaptive
                         it.fastTaps = fast
+                        it.neuralSnapshot = { currentNeuralSnapshot() }
                     }
             } catch (_: java.io.IOException) { null } // The editor can still type if its assets cannot be read.
         } else null
@@ -597,10 +603,25 @@ internal class KeyboardEngine(
         return hit
     }
 
+    private fun neuralEligible(): Boolean =
+        feedback.smartContextAutocorrect && !secure && correctingField && !exactField && !keyEventEditor && word?.standIn == false
+
+    private fun currentNeuralSnapshot(): TypingLMSnapshot? =
+        if (neuralEligible()) neuralSnapshot?.invoke(prefix) else null
+
+    private fun syncNeuralPrefetch(left: String?) {
+        if (!neuralEligible() || left.isNullOrEmpty()) {
+            neuralClear?.invoke()
+            return
+        }
+        neuralPrefetch?.invoke(left)
+    }
+
     /** Next words for the text before the cursor, capitalised as shift would be. An empty field with
      * Keyboard tools on leaves the strip's line to the tools instead of sentence starters, and so does a
      * sentence's end with Labs › Keyboard › Keyboard tools between words on too. */
     private fun showPredictions(before: String?) {
+        syncNeuralPrefetch(before)
         val w = word
         showStrip(if (w != null && before != null && !symbols && canEndWord() &&
             !KeyboardTools.showsInEmptyField(feedback.keyboardTools, before) { afterOnce() } &&
@@ -636,6 +657,14 @@ internal class KeyboardEngine(
         shift.typed()
         if (was != shift.uppercase) showPlane()
     }
+    /** Labs › Keyboard › Shift key targets (#3495): adaptive hit-testing using learned thumb centres. */
+    fun adaptiveHitLetter(hit: Char, x: Double, y: Double, grid: KeyGrid): Char {
+        val a = adaptive ?: return hit
+        if (emojiQuery != null || !feedback.adaptiveTouch || !feedback.adaptiveTouchHitTest ||
+            exactField || symbols || shift.locked || !feedback.autocorrect || !correctingField || !target.connected) return hit
+        return a.adaptiveHitTest(hit, x, y, grid)
+    }
+
     /** The letter a touch near a key's edge types: the key it landed on, or a neighbour within
      * TypingWord.REACH dp ([near], distances in dp) that the word list makes clearly likelier next. Only
      * while autocorrect is on in a word field on the letters page, never in a URL field, and never with caps lock. */
@@ -761,6 +790,7 @@ internal class KeyboardEngine(
         }
         // Labs › Keyboard › Learn new words: what was typed, tapped as typed, is a spelling you keep.
         val keptBefore = if (old.isNotEmpty() && sameSpelling(text, old)) b.dropLast(old.length) else null
+        if (keptBefore != null) w.suppressInSession(old)
         val inserted = (if (lead) " " else "") + (if (holds) committed else "$committed ")
         if (replace(old, inserted)) {
             if (keptBefore != null) learn(w, old, keptBefore)
@@ -1113,6 +1143,7 @@ internal class KeyboardEngine(
     fun leave() {
         tracker.finish(); main?.removeCallbacks(checkDictation)
         adaptive?.forget(); adaptive?.save()
+        neuralClear?.invoke()
         shift.reset()
         edited(); resetTyping(); clearSpaces(); word = null; showStrip(emptyList())
     }
@@ -1194,6 +1225,7 @@ internal class KeyboardEngine(
         // Looser fast taps: an undone correction of a fast word says its taps were read too loosely.
         tuner?.undone(last.original, last.replacement, last.speed)
         val typed = last.original.substringAfterLast(' ')
+        word?.suppressInSession(typed)
         val after = advanceBefore(b, last.committed.length, last.original)
         prefix = after.dropLast(typed.length).takeLast(40); word?.restored(typed, prefix)
         // Labs › Keyboard › Learn new words: kept only once the word ends unchanged ([learnKept]); one of two words a
@@ -1233,8 +1265,8 @@ internal class KeyboardEngine(
 
     // MARK: Swipe typing (Keyboard › Swipe typing; SwipeTyping.kt and KeyPlaneView)
 
-    /** What a swipe here is read with: the layout's reader and the word before. */
-    class SwipeContext(val reader: SwipeReader, val previous: String?)
+    /** What a swipe here is read with: the layout's reader, the word before, and any ready neural LM snapshot. */
+    class SwipeContext(val reader: SwipeReader, val previous: String?, val neural: TypingLMSnapshot? = null)
 
     /** Whether a letter touch may become a swipe now: the setting on, on the letters page of a word field
      * (not a password, email address or number, where Hex reads no words), with its typing model loaded and not
@@ -1261,7 +1293,10 @@ internal class KeyboardEngine(
         swiping = true
         showStrip(emptyList())
         val b = before()
-        return SwipeContext(reader, TypingWord.previousWord(if (SwipeText.needsSpace(b)) "$b " else b).takeIf { it.isNotEmpty() })
+        val leftForSwipe = if (SwipeText.needsSpace(b)) "$b " else b
+        val snap = if (neuralEligible()) neuralSnapshot?.invoke(leftForSwipe) else null
+        if (snap == null) syncNeuralPrefetch(leftForSwipe)
+        return SwipeContext(reader, TypingWord.previousWord(leftForSwipe).takeIf { it.isNotEmpty() }, snap)
     }
 
     /** The swipe under way reads as [readings] so far, best first: the strip shows the first, as it would go in. */
@@ -1292,6 +1327,7 @@ internal class KeyboardEngine(
         if (!commitToTarget(inserted)) return
         swiped = Swiped(text, alternatives); takenBack = null
         swipeAnchor = advanceBefore(b, 0, inserted)
+        syncNeuralPrefetch(swipeAnchor)
         showStrip(alternatives.map { Suggestion(it, Suggestion.Kind.Word) })
         inputDone()
     }
@@ -1356,6 +1392,7 @@ internal class KeyboardEngine(
         if (!sameAnchor(swipeAnchor, b) || !replace(s.word, text)) { forgetSwipe(); return false }
         val alternatives = (listOf(s.word) + s.alternatives.filter { it != text }).take(3)
         swiped = Swiped(text, alternatives); swipeAnchor = advanceBefore(b, s.word.length, text)
+        syncNeuralPrefetch(swipeAnchor)
         showStrip(alternatives.map { Suggestion(it, Suggestion.Kind.Word) })
         return true
     }

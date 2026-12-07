@@ -6,7 +6,7 @@ package ly.anoma.hex.keyboard
  * while locked unlocks. A long press is one shift, as on Gboard. */
 internal class ShiftState {
     enum class Mode { Off, On, Locked }
-    companion object { const val DOUBLE_TAP_MS = 300L }
+    companion object { const val DOUBLE_TAP_MS = 350L }
     var mode = Mode.Off
         private set
     var held = false

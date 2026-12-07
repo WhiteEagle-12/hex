@@ -86,6 +86,7 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
         val w = index(word)
         return if (w < 0) null else languageCost(previous?.let(::index) ?: -1, w)
     }
+    fun hasPair(first: Int, second: Int): Boolean = first >= 0 && second >= 0 && pair(first, second) >= 0
     fun hasPair(first: String, second: String): Boolean {
         val a = index(first); val b = index(second)
         return a >= 0 && b >= 0 && pair(a, b) >= 0

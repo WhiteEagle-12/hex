@@ -35,8 +35,70 @@ internal class SpatialDecoder(val model: TypingModel) {
      * half over the bar, dearer the higher it lands (Labs › Keyboard › Letters over the space bar as spaces). */
     class Tap(val cost: DoubleArray, val choices: IntArray, val belowLetters: Boolean, val missedSpaceCost: Double,
               val spaceCost: Double = Double.POSITIVE_INFINITY, val barCost: Double = Double.POSITIVE_INFINITY)
-    data class Reading(val text: String, val cost: Double, val frequency: Int)
+    data class Reading(val text: String, val cost: Double, val frequency: Int, val spatial: Double = 0.0, val lm: Double = 0.0)
     data class Decision(val replace: String?, val readings: List<Reading>)
+
+    private class NeuralFrame(val snapshot: TypingLMSnapshot, val literalLogProb: Double?, val shift: Double)
+
+    private fun neuralOdds(word: String, snapshot: TypingLMSnapshot): Double? {
+        val idx = model.index(word.lowercase(java.util.Locale.ROOT))
+        if (idx < 0) return null
+        return snapshot.logProb(word, model.unigramCost(idx))
+    }
+
+    private fun neuralFrame(typed: String, literalLM: Double, knownLiteral: Boolean, isYours: Boolean,
+                            rawReadings: List<Reading>, neural: TypingLMSnapshot?): NeuralFrame? {
+        if (neural == null || isYours) return null
+        if (!knownLiteral) {
+            var shift = 0.0
+            val anchor = rawReadings.filter { neuralOdds(it.text, neural) != null }.minByOrNull { it.cost }
+            if (anchor != null) {
+                val lp = neuralOdds(anchor.text, neural)
+                if (lp != null) shift = TypingLMBlend.cost(anchor.lm, lp) - anchor.lm
+            }
+            return NeuralFrame(neural, null, shift)
+        }
+        val lp = neuralOdds(typed, neural) ?: return null
+        val shift = TypingLMBlend.cost(literalLM, lp) - literalLM
+        return NeuralFrame(neural, lp, shift)
+    }
+
+    private fun neuralLM(hextm: Double, word: String, frame: NeuralFrame?): Double {
+        val f = frame ?: return hextm
+        val lp = neuralOdds(word, f.snapshot) ?: return hextm
+        return TypingLMBlend.cost(hextm, lp) - f.shift
+    }
+
+    private fun neuralAllows(reading: String, accentOnly: Boolean, frame: NeuralFrame?, personal: PersonalWords?): Boolean {
+        val f = frame ?: return true
+        val lit = f.literalLogProb ?: return true
+        if (' ' in reading) return true
+        if (personal != null && personal.index(reading.lowercase(java.util.Locale.ROOT)) >= 0) return true
+        val lp = neuralOdds(reading, f.snapshot) ?: return true
+        return lp - lit >= if (accentOnly) TypingLMBlend.ACCENT_MARGIN else TypingLMBlend.VALID_MARGIN
+    }
+
+    /** H1 typing policy (#3488): relaxed 5.5-nat real-word margin when an explicit English bigram strongly favors
+     * a single-letter substitution on a non-center tap. */
+    private fun relaxedRealWordMargin(typed: String, literalLM: Double, best: Reading, taps: List<Tap>, previous: Int): Boolean {
+        if (model.language != "en" || previous < 0 || ' ' in best.text) return false
+        val cand = best.text.lowercase(java.util.Locale.ROOT)
+        if (cand.length != typed.length || cand.length < 3) return false
+        val candIdx = model.index(cand)
+        if (candIdx < 0 || !model.hasPair(previous, candIdx)) return false
+        if (literalLM - best.lm < 3.0) return false
+        var diff = -1
+        for (i in typed.indices) {
+            if (typed[i] != cand[i]) {
+                if (diff >= 0) return false
+                diff = i
+            }
+        }
+        if (diff < 0) return false
+        val typedCost = taps[diff].cost[model.code(typed[diff])]
+        val candCost = taps[diff].cost[model.code(cand[diff])]
+        return typedCost >= 0.15 && (candCost - typedCost) <= 1.5
+    }
     // Google Books English has richer word pairs; these are the shared iOS R1 weights.
     private val lmWeight = if (model.language == "en") 1.5 else 1.25
     // Spanish's many one- and two-letter words ("a", "es", "va") make a letter read as a space too
@@ -216,7 +278,7 @@ internal class SpatialDecoder(val model: TypingModel) {
      * word one key off (#3378), the word's taps each moved by one key ([ShiftedHand.taps]), asked for only for a spelling
      * no dictionary knows; null leaves them out. */
     fun decide(typed: String, taps: List<Tap>, previous: Int, swears: Boolean, letterSpaces: Boolean = false,
-               shifted: (() -> List<List<Tap>>)? = null): Decision {
+               shifted: (() -> List<List<Tap>>)? = null, neural: TypingLMSnapshot? = null): Decision {
         val none = Decision(null, emptyList())
         if (typed.length !in 2..32 || taps.size != typed.length || model.neverSuggest.blocks(typed, swears, previous) ||
             typed.any { model.code(it) == 0 || it == '\'' }) return none
@@ -237,12 +299,20 @@ internal class SpatialDecoder(val model: TypingModel) {
         var cost = lmWeight * lm
         for (i in taps.indices) cost += taps[i].cost[model.code(typed[i])]
         if (!cost.isFinite()) return none
-        val readings = ArrayList<Reading>()
+        val rawSingle = ArrayList<Reading>(6)
         // iOS applies the language score only to the five best spatial readings.
-        for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous).sortedWith(spatialOrder).take(5)) if (w != literal)
-            readings.add(Reading(model.text(w), spatial + lmWeight * model.languageCost(previous, w), model.frequencyCost(w)))
+        for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous).sortedWith(spatialOrder).take(5)) if (w != literal) {
+            val wLm = model.languageCost(previous, w)
+            rawSingle.add(Reading(model.text(w), spatial + lmWeight * wLm, model.frequencyCost(w), spatial, wLm))
+        }
+        val frame = neuralFrame(typed, lm, knownLiteral, yours >= 0, rawSingle, neural)
+        val readings = ArrayList<Reading>()
+        for (r in rawSingle) {
+            val bLm = neuralLM(r.lm, r.text, frame)
+            readings.add(Reading(r.text, r.spatial + lmWeight * bLm, r.frequency, r.spatial, bLm))
+        }
         if (personal != null) for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous, personal).sortedWith(spatialOrder).take(3))
-            if (w != yours) readings.add(Reading(personal.text(w), spatial + lmWeight * USER_WORD_COST, (USER_WORD_COST * 8).toInt()))
+            if (w != yours) readings.add(Reading(personal.text(w), spatial + lmWeight * USER_WORD_COST, (USER_WORD_COST * 8).toInt(), spatial, USER_WORD_COST))
         if (taps.size >= 3) {
             fun alone(f: Found) = model.length(f.word) > 1 || model.frequencyCost(f.word) < 56
             fun half(a: Int, b: Int, prev: Int) = search(taps, a, b, 0, swears, prev).sortedWith(spatialOrder)
@@ -283,9 +353,14 @@ internal class SpatialDecoder(val model: TypingModel) {
         val best = readings.firstOrNull()
         // A listed rare word takes a one-word fix as a spelling nobody knows does, but is split into
         // words only as a known word is.
-        val margin = if (best == null || !knownLiteral || foldAccents(best.text.lowercase()) == foldAccents(typed) ||
-            (listed != null && ' ' !in best.text)) 2.0 else 7.0
-        var replace = if (best != null && cost - best.cost >= margin) best.text else null
+        val accentOnly = best != null && foldAccents(best.text.lowercase()) == foldAccents(typed)
+        val margin = when {
+            best == null || !knownLiteral || accentOnly || (listed != null && ' ' !in best.text) -> 2.0
+            relaxedRealWordMargin(typed, lm, best, taps, previous) -> 5.5
+            else -> 7.0
+        }
+        var replace = if (best != null && cost - best.cost >= margin &&
+            (!knownLiteral || neuralAllows(best.text, accentOnly, frame, personal))) best.text else null
         var shown = readings.asSequence().filter { it.cost < cost && !it.text.equals(typed, ignoreCase = true) }
             .distinctBy { it.text.lowercase() }.toMutableList()
         // Nothing above read a spelling that is no word at all: a missed space may still explain it,
@@ -335,7 +410,8 @@ internal class SpatialDecoder(val model: TypingModel) {
      * typed by the same margin. Null for a reading of two words or more, which only [decide] can tell. Labs › Keyboard ›
      * Adaptive touch asks with the taps read on the drawn keys, so a correction its own centres make is one the keyboard
      * makes without them (iOS TypingDecoder.replaces). */
-    fun replaces(reading: String, typed: String, taps: List<Tap>, previous: Int, swears: Boolean): Boolean? {
+    fun replaces(reading: String, typed: String, taps: List<Tap>, previous: Int, swears: Boolean,
+                 neural: TypingLMSnapshot? = null): Boolean? {
         if (' ' in reading) return null
         if (typed.length !in 2..32 || taps.size != typed.length || model.neverSuggest.blocks(typed, swears, previous) ||
             typed.any { model.code(it) == 0 || it == '\'' }) return false
@@ -355,21 +431,35 @@ internal class SpatialDecoder(val model: TypingModel) {
         var cost = lmWeight * lm
         for (i in taps.indices) cost += taps[i].cost[model.code(typed[i])]
         if (!cost.isFinite()) return false
-        // The reading as decide scores it: a word of the model's the never-suggest list lets through after the word
-        // before, or one of yours.
-        val lower = reading.lowercase()
-        val word = model.index(lower)
-        var readingLm = if (word >= 0 && !model.neverSuggest.blocks(word, swears, model.neverSuggest.restrictedContext(previous)))
-            model.languageCost(previous, word) else Double.POSITIVE_INFINITY
-        if ((personal?.index(lower) ?: -1) >= 0) readingLm = minOf(readingLm, USER_WORD_COST)
-        if (!readingLm.isFinite()) return false
-        val margin = if (!knownLiteral || foldAccents(lower) == foldAccents(typed) || listed != null) 2.0 else 7.0
-        val codes = IntArray(lower.length) { model.code(lower[it]) }
-        if (codes.any { it == 0 }) return false
-        // One alignment the search also tries usually clears it already: no search then.
-        aligned(codes, taps)?.let { if (cost - (it + lmWeight * readingLm) >= margin) return true }
-        val spatial = search(taps, 0, taps.size, 1, swears, previous, OneWord(codes)).firstOrNull()?.cost ?: return false
-        return cost - (spatial + lmWeight * readingLm) >= margin
+        // Check neural frame on the same scale when active.
+        val frame = neuralFrame(typed, lm, knownLiteral, yours >= 0, emptyList(), neural)
+        val accentOnly = foldAccents(reading.lowercase()) == foldAccents(typed)
+        if (knownLiteral && !neuralAllows(reading, accentOnly, frame, personal)) return false
+        val match = search(taps, 0, taps.size, 1, swears, previous).sortedWith(spatialOrder).take(5)
+            .firstOrNull { model.text(it.word).equals(reading, ignoreCase = true) }
+        val ownMatch = if (match == null && personal != null) search(taps, 0, taps.size, 1, swears, previous, personal)
+            .sortedWith(spatialOrder).take(3).firstOrNull { personal.text(it.word).equals(reading, ignoreCase = true) } else null
+        val candSpatial: Double
+        val candLm: Double
+        when {
+            match != null -> {
+                candSpatial = match.cost
+                candLm = neuralLM(model.languageCost(previous, match.word), model.text(match.word), frame)
+            }
+            ownMatch != null -> {
+                candSpatial = ownMatch.cost
+                candLm = USER_WORD_COST
+            }
+            else -> return false
+        }
+        val candCost = candSpatial + lmWeight * candLm
+        val readingObj = Reading(reading, candCost, 0, candSpatial, candLm)
+        val margin = when {
+            !knownLiteral || accentOnly || listed != null -> 2.0
+            relaxedRealWordMargin(typed, lm, readingObj, taps, previous) -> 5.5
+            else -> 7.0
+        }
+        return cost - candCost >= margin
     }
 
     // The cost of [codes] read letter for letter from the taps, or with one letter not typed at its cheapest place: never

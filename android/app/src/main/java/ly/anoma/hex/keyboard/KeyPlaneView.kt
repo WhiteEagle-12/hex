@@ -41,7 +41,7 @@ import kotlin.math.roundToInt
  * point of the area types a key (KeyRowLayout); the bottom row stays mounted across page changes.
  * Keys that type as they lift do so in the order the fingers went down ([Rollover]). */
 internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, private val host: KeyboardView,
-                            private val feedback: LetterFeedback, size: KeySize) : LinearLayout(context) {
+                            private val feedback: LetterFeedback, private val size: KeySize) : LinearLayout(context) {
     private companion object {
         /** How far (key pitches) a swipe may go from where it went down and still be a tap that slid (iPhone Hex). */
         const val SLID_TAP_REACH = 1.6
@@ -94,17 +94,19 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     /** The keys above the bottom row on [page], the number row included. */
     private fun upperHeight(page: KeyboardPage?) = bands(page).sumOf { it.pitch } + if (page?.digits != null) digitBand.pitch else 0
     private val bottomExtra = px(if (landscape) KeyboardMetrics.BOTTOM_LANDSCAPE else KeyboardMetrics.BOTTOM)
+    private fun lastUnder(under: Int) = if (size.flushBottom) 0 else under + bottomExtra
+    private val bottomHeight = rowHeight - insetBottom + lastUnder(insetBottom)
     private val reach = if (landscape) 0 else px(KeyboardMetrics.ROW1_REACH)
     private val side = KeyboardMetrics.SIDE * density
     private val gap = KeyboardMetrics.GAP * density
     /** The menu's height is the keys' height for the page, the number row included, so opening it
      * never resizes the keyboard. */
-    val menuHeight get() = upperHeight(current) + rowHeight + bottomExtra + reach
+    val menuHeight get() = upperHeight(current) + bottomHeight + reach
     private val letters = LinkedHashMap<Char, KeyCap>()
     private var grid: KeyGrid? = null
     private var pendingAccents: Runnable? = null
     private val rows = LinearLayout(context)
-    private val bottom = KeyRowLayout(context, 10f, side, gap, insetTop, insetBottom + bottomExtra)
+    private val bottom = KeyRowLayout(context, 10f, side, gap, insetTop, lastUnder(insetBottom))
     private val modeKey: KeyCap
     private val enterKey: KeyCap
     private val enterIcon = ImageView(context)
@@ -120,7 +122,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var talkingKey: KeyCap? = null
     // The emoji panel: AndroidX's picker where the strip and the letter rows are, then ABC, space and delete.
     private var picker: EmojiPickerView? = null
-    private val emojiBottom = KeyRowLayout(context, 10f, side, gap, insetTop, insetBottom + bottomExtra)
+    private val emojiBottom = KeyRowLayout(context, 10f, side, gap, insetTop, lastUnder(insetBottom))
     var emojiOpen = false
         private set
     // Labs › Keyboard › Emoji search: the bar atop the panel that opens it, and the search itself (results and field
@@ -200,7 +202,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         orientation = VERTICAL
         rows.orientation = VERTICAL
         addView(rows, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, rowHeight + bottomExtra))
+        addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, bottomHeight))
         modeKey = caps.cap(context.getString(R.string.keyboard_numbers_label), context.getString(R.string.keyboard_numbers),
             modifier, 17f, ime.engine::mode)
         modeKey.textEntry = false
@@ -348,7 +350,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         emojiBottom.add(emojiSpace, KeyboardMetrics.MODE, 10f - 2 * KeyboardMetrics.MODE)
         emojiBottom.add(newDeleteKey(), 10f - KeyboardMetrics.MODE, KeyboardMetrics.MODE)
         emojiBottom.visibility = GONE
-        addView(emojiBottom, LayoutParams(LayoutParams.MATCH_PARENT, rowHeight + bottomExtra))
+        addView(emojiBottom, LayoutParams(LayoutParams.MATCH_PARENT, bottomHeight))
     }
 
     /** Gboard's bottom row, in tenths: ?123, comma, emoji, space, period, enter. */
@@ -487,7 +489,13 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 val click = {
                     val g = if (symbols) null else geometry()
                     val p = touch ?: g?.centres?.get(c)
-                    val text = (downText ?: cased(c)).let { if (symbols || touch == null) it else likelier(c, it, touch!!) }
+                    val text = (downText ?: cased(c)).let { base ->
+                        if (symbols || touch == null) base else {
+                            val pt = touch!!
+                            val adapted = if (g != null && base.length == 1) ime.engine.adaptiveHitLetter(base[0], pt.x, pt.y, g).toString() else base
+                            if (adapted != base) adapted else likelier(c, base, pt)
+                        }
+                    }
                     typeFromKey(text, g, p, aimed = touch != null && !slidTap)
                 }
                 // SwiftKey layout's {&= page has a Tab key, which types a tab.
@@ -606,9 +614,9 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             val first = index == 0; val last = index == lines.lastIndex
             // The symbol pad ends on the letters' bottom row, as Gboard's does.
             val t = if (last && pad == Pad.Symbols) insetTop else top
-            val b = if (last && pad == Pad.Symbols) insetBottom else under
-            val row = KeyRowLayout(context, cells, side, gap, t + (if (first) reach else 0), b + (if (last) bottomExtra else 0))
-            val height = (if (last) rowHeight else steps.getOrElse(index) { step }) + (if (first) reach else 0) + (if (last) bottomExtra else 0)
+            val b = if (last && pad == Pad.Symbols) lastUnder(insetBottom) else if (last) lastUnder(under) else under
+            val row = KeyRowLayout(context, cells, side, gap, t + (if (first) reach else 0), b)
+            val height = (if (last) bottomHeight else steps.getOrElse(index) { step }) + (if (first) reach else 0)
             (if (block != null && !last) block.lines else rows).addView(row, LayoutParams(LayoutParams.MATCH_PARENT, height))
             for (key in line) row.add(padKeyView(key, page), key.start, key.width)
         }
@@ -1059,7 +1067,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             trail.begin(List(st.count) { floatArrayOf(st.xs[it].toFloat(), (st.ys[it] + rows.top).toFloat()) })
             preview.next()
         }
-        swipe?.let { s -> preview.schedule(st, s.reader, grid, s.previous) { words -> if (swipe === s) ime.engine.swipePreview(words) } }
+        swipe?.let { s -> preview.schedule(st, s.reader, grid, s.previous, s.neural) { words -> if (swipe === s) ime.engine.swipePreview(words) } }
         return true
     }
 
@@ -1069,7 +1077,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         forgetStroke(); preview.next(); trail.fade()
         if (st == null || s == null) return
         val grid = geometry() ?: run { ime.engine.cancelSwipe(); return }
-        val readings = s.reader.ranked(s.reader.decode(st.xs, st.ys, st.ts, st.count, grid, s.previous, 8).candidates)
+        val readings = s.reader.ranked(s.reader.decode(st.xs, st.ys, st.ts, st.count, grid, s.previous, 8, s.neural).candidates, s.neural)
         val letter = key?.let { slidTap(st, it, grid) }
         if (key != null && letter != null && readings.firstOrNull()?.let { startsAndEnds(it, letter) } != true) {
             // A tap that slid ("a" dragged a little too far and back): its letter goes in as a tap's would.

@@ -163,6 +163,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var vocabularyDraft by remember(imports) { mutableStateOf(speech.vocabularyTerms.joinToString("\n")) }
     val signature = remember(revision) { speech.signature }
     val fastEnglish = remember(revision) { speech.fastEnglish }
+    val cohereNano = remember(revision) { speech.cohereNano }
     val pickModel = remember(revision) { speech.pickModel }
     // Labs › Pick the English model for this phone chose faster English dictation, and nobody turned it off since.
     val chosenForPhone = remember(revision) { pickModel && !speech.fastEnglishOffByHand && ModelChoiceStore(context).state.decided }
@@ -174,6 +175,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val storedFixes = remember(revision) { fixStore.hasRecords() }
     var forgetting by remember { mutableStateOf(false) }
     val english = ModelStore.english.state.collectAsState().value
+    val cohereState = ModelStore.cohereNano.state.collectAsState().value
+    val typingLmState = ModelStore.typingLm.state.collectAsState().value
     var signatureDraft by remember { mutableStateOf(speech.signatureText) }
     val emojiSuggestions = remember(revision) { typing.emojiSuggestions }
     val emojiSearch = remember(revision) { typing.emojiSearch }
@@ -193,6 +196,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val compactGerman = remember(revision) { typing.compactGerman }
     val learnWords = remember(revision) { typing.learnWords }
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
+    val adaptiveTouchHitTest = remember(revision) { typing.adaptiveTouchHitTest }
+    val smartContextAutocorrect = remember(revision) { typing.smartContextAutocorrect }
+    val flushBottom = remember(revision) { typing.flushBottom }
     val fastTaps = remember(revision) { typing.fastTaps }
     val letterSpaces = remember(revision) { typing.letterSpaces }
     val shiftedWords = remember(revision) { typing.shiftedWords }
@@ -508,6 +514,28 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     }
                                 }
                                 Rule()
+                                val cohereSize = ModelStore.cohereNano.megabytes
+                                Toggle(stringResource(R.string.cohere_nano), stringResource(R.string.cohere_nano_detail, cohereSize),
+                                    cohereNano, noteLines = Int.MAX_VALUE) {
+                                    speech.cohereNano = it
+                                    if (!it && cohereState != ModelStore.State.Ready) ModelStore.cohereNano.delete(context)
+                                }
+                                if (cohereNano) {
+                                    Rule()
+                                    when (cohereState) {
+                                        ModelStore.State.Available -> Entry(stringResource(R.string.fast_english_download, cohereSize), value = "",
+                                            action = { ModelStore.cohereNano.download(context) })
+                                        ModelStore.State.WaitingForWifi -> Entry(stringResource(R.string.fast_english_waiting_wifi, cohereSize),
+                                            value = stringResource(R.string.model_use_mobile_data), action = { ModelStore.cohereNano.useMobileData(context) }, titleLines = 2)
+                                        is ModelStore.State.Loading -> Entry(stringResource(R.string.fast_english_loading, cohereSize, cohereState.percent))
+                                        is ModelStore.State.Retry -> Entry(stringResource(fastEnglishProblem(cohereState.problem)),
+                                            value = stringResource(R.string.model_try_again), action = { ModelStore.cohereNano.download(context) })
+                                        ModelStore.State.Ready -> Entry(stringResource(R.string.fast_english_ready, cohereSize),
+                                            value = stringResource(R.string.fast_english_delete),
+                                            action = { ModelStore.cohereNano.delete(context); speech.cohereNano = false })
+                                    }
+                                }
+                                Rule()
                                 // Labs › Pick the English model for this phone: off, nothing is measured or kept, and turning it
                                 // off deletes its numbers. A setting or download it already made stays, as an ordinary one.
                                 // On is a new request: an earlier by-hand off of faster English dictation no longer holds it.
@@ -676,6 +704,33 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Toggle(stringResource(R.string.shifted_words), stringResource(R.string.shifted_words_detail),
                                     shiftedWords) { typing.shiftedWords = it }
                                 Rule()
+                                val lmSize = ModelStore.typingLm.megabytes
+                                Toggle(stringResource(R.string.smart_context), stringResource(R.string.smart_context_detail, lmSize),
+                                    smartContextAutocorrect, noteLines = Int.MAX_VALUE) {
+                                    typing.smartContextAutocorrect = it
+                                    if (it) {
+                                        typing.smartContextRemoved = false
+                                        if (ModelStore.typingLm.installed(context) == null) ModelStore.typingLm.download(context)
+                                    } else if (typingLmState != ModelStore.State.Ready) {
+                                        ModelStore.typingLm.delete(context)
+                                    }
+                                }
+                                if (smartContextAutocorrect) {
+                                    Rule()
+                                    when (typingLmState) {
+                                        ModelStore.State.Available -> Entry(stringResource(R.string.fast_english_download, lmSize), value = "",
+                                            action = { typing.smartContextRemoved = false; ModelStore.typingLm.download(context) })
+                                        ModelStore.State.WaitingForWifi -> Entry(stringResource(R.string.fast_english_waiting_wifi, lmSize),
+                                            value = stringResource(R.string.model_use_mobile_data), action = { typing.smartContextRemoved = false; ModelStore.typingLm.useMobileData(context) }, titleLines = 2)
+                                        is ModelStore.State.Loading -> Entry(stringResource(R.string.fast_english_loading, lmSize, typingLmState.percent))
+                                        is ModelStore.State.Retry -> Entry(stringResource(fastEnglishProblem(typingLmState.problem)),
+                                            value = stringResource(R.string.model_try_again), action = { ModelStore.typingLm.download(context) })
+                                        ModelStore.State.Ready -> Entry(stringResource(R.string.fast_english_ready, lmSize),
+                                            value = stringResource(R.string.fast_english_delete),
+                                            action = { ModelStore.typingLm.delete(context); typing.smartContextRemoved = true })
+                                    }
+                                }
+                                Rule()
                                 // Labs › Keyboard › Adaptive touch: off, the keys read the drawn centres and learn nothing;
                                 // what was learned stays on the phone until Reset touch learning or Delete what Hex learned.
                                 Toggle(stringResource(R.string.adaptive_touch), stringResource(R.string.adaptive_touch_detail),
@@ -684,6 +739,11 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     Label(if (active) stringResource(R.string.adaptive_touch_active) else stringResource(
                                         R.string.adaptive_touch_learning, minOf(taps, AdaptiveTouchModel.ACTIVE_TAPS), AdaptiveTouchModel.ACTIVE_TAPS),
                                         muted = true, size = 13, mod = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+                                }
+                                if (adaptiveTouch) {
+                                    Rule()
+                                    Toggle(stringResource(R.string.adaptive_hit_test), stringResource(R.string.adaptive_hit_test_detail),
+                                        adaptiveTouchHitTest, noteLines = Int.MAX_VALUE) { typing.adaptiveTouchHitTest = it }
                                 }
                                 if (adaptiveTouch || touchStored) {
                                     Rule()
@@ -736,6 +796,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 // Labs › Keyboard › Volume in the Hex menu: off, the Hex menu has no Volume row.
                                 Toggle(stringResource(R.string.volume_in_menu), stringResource(R.string.volume_in_menu_detail),
                                     volumeInMenu) { typing.volumeInMenu = it }
+                                Rule()
+                                Toggle(stringResource(R.string.flush_bottom), stringResource(R.string.flush_bottom_detail),
+                                    flushBottom) { typing.flushBottom = it }
                                 Rule()
                                 // Labs › Keyboard › Key click volume: off, the keys click at the phone's own level.
                                 KeyClickRows(typing, revision)

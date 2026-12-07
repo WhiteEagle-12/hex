@@ -57,6 +57,8 @@ internal object ContextWords {
     // that never follows one is evidence against the contraction ("till hell freezes").
     private const val MISSING_FOLLOWER = 5.0
     private val richFollowers = setOf("will", "would", "had", "us")
+    // H1 typing policy (#3488): modal verbs and infinitival "to" block a following finite contraction ("will wed her").
+    private val contractionBlockers = setOf("will", "would", "can", "could", "may", "might", "must", "shall", "should", "to")
     private fun fold(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }
 
     /** Whether [language] has words its context decides. */
@@ -93,6 +95,7 @@ internal object ContextWords {
         var bestCost = Double.POSITIVE_INFINITY
         for (other in group) {
             if (other.lowercase() == lower) continue
+            if (model.language == "en" && '\'' in other && previous in contractionBlockers) continue
             val c = cost(model, other, previous, next, startsSentence)
             if (c < bestCost) { best = other; bestCost = c }
         }

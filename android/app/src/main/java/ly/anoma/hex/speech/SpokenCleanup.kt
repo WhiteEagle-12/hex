@@ -55,6 +55,11 @@ internal object SpokenCleanup {
     // Words a speaker repeats by stumbling ("I I think", "We, we need"); "that that" and "had had" are English.
     private val repeatable = ("i we you he she they it my your our their his her the a an to of in on at by for with from and but let's i'm it's we're you're").split(' ').toSet()
     private val fragment = Regex("[A-Za-z]{1,3}-")
+    private val subordinators = setOf("when", "whenever", "what", "whatever", "if")
+    private fun subordinateIMean(words: List<String>, i: Int, marker: List<String>): Boolean =
+        i > 0 && marker == listOf("i", "mean") &&
+            words[i - 1].lastOrNull()?.isLetterOrDigit() == true &&
+            bare(words[i - 1]) in subordinators
 
     fun clean(text: String, lang: String): String {
         val r = rules[lang] ?: return text
@@ -144,7 +149,7 @@ internal object SpokenCleanup {
                             names(i-1, i+p.size)))
                 }
             }
-            if (marker == null) { i++; continue }
+            if (marker == null || (english && subordinateIMean(words, i, marker))) { i++; continue }
             val repair = i + marker.size
             val first = bare(words[repair]); val kind = r.kind(first)
             val range = clause(i)

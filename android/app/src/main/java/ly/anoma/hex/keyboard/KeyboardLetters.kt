@@ -27,6 +27,8 @@ internal object KeyboardLetters {
 
     /** The number row's digits, in the order Gboard's row 1 holds them. */
     const val DIGITS = "1234567890"
+    /** Symbols shown in the number row's band on the ?123 page (#3366): none duplicate a key already on ?123. */
+    const val SYMBOL_BAND = "[]{}^=\\~|%"
 
     fun rows(layoutCode: String) = rows[layoutCode] ?: rows.getValue("en")
 

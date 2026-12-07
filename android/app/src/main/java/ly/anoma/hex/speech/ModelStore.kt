@@ -53,6 +53,14 @@ internal class ModelStore private constructor(private val name: String, private 
         val english = ModelStore("parakeet-tdt_ctc-110m", 135373280L, "7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296",
             "https://huggingface.co/handy-computer/parakeet-tdt_ctc-110m-gguf/resolve/1c3f0d5378fdd358905cc410a93ed9e64f52d170/parakeet-tdt_ctc-110m-Q8_0.gguf",
             "gguf", wifiFirst = true)
+        /** Labs › 14-language speech model: Cohere Transcribe 2.0 Nano Q8_0 GGUF via transcribe.cpp 0.6.0. */
+        val cohereNano = ModelStore("cohere-transcribe-2.0-nano", 527797280L, "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf",
+            "gguf", wifiFirst = true)
+        /** Labs › Smart context autocorrect: HexTypingLM-38M v1 Q8_0 + embedded HXTK tokenizer table. */
+        val typingLm = ModelStore("hex-typing-lm-38m-v1", 43498056L, "8c183372383b03cef01557a886f4bf93cc2c1bf15867c0af623bdeb9782ccb56",
+            "https://github.com/WhiteEagle-12/hex/releases/download/android-typing-lm-v1/HexTypingLM-38M-v1-android-q8.bin",
+            "bin", wifiFirst = true)
     }
 
     enum class Problem { Connection, Server, Space }

@@ -12,7 +12,7 @@ internal object SpaceRules {
     /** What goes against the word before rather than after a space a pick held (iPhone Hex's joiners).
      * The closing typographic quote and apostrophe (Labs › Keyboard › Smart quotes) join as their
      * straight forms do; the opening forms never do, so a long-pressed “ keeps the space before it. */
-    const val JOINERS = ",.!?;:)]}'-/\"»…’”"
+    const val JOINERS = ",.!?;:)]}'-/\"»›…’”"
 
     /** Whether [mark], typed right after a picked suggestion's space, takes that space: a clause mark anywhere, and
      * in a URL field any joiner too ("github" picked, then "." or "/" gives "github." or "github/"). */
@@ -35,12 +35,19 @@ internal object SpaceRules {
         val last = before[before.length - 2]
         if (last.isWhitespace() || last == '"' || last == '“') return false
         val paragraph = before.substring(before.lastIndexOf('\n') + 1, before.length - 1)
-        return paragraph.count { it == '"' } % 2 == 1 || paragraph.count { it == '“' } > paragraph.count { it == '”' }
+        var straightOpen = false
+        for (i in paragraph.indices) {
+            if (paragraph[i] != '"') continue
+            // An inch/ditto mark right after a digit (e.g. 5") does not open a quote when none is open.
+            if (!straightOpen && i > 0 && paragraph[i - 1].isDigit()) continue
+            straightOpen = !straightOpen
+        }
+        return straightOpen || paragraph.count { it == '“' } > paragraph.count { it == '”' }
     }
 
-    /** Whether ". " may replace the space that ends [before]: it follows a letter or a digit. */
+    /** Whether ". " may replace the space that ends [before]: it follows a letter, a digit, or a closing mark (#3362). */
     fun periodFits(before: String) = before.length >= 2 && before.last() == ' ' &&
-        before[before.length - 2].let { it.isLetterOrDigit() }
+        before[before.length - 2].let { it.isLetterOrDigit() || it in "\")]}»›’”" }
 
     /** Whether the text after the cursor already separates the word before it from what follows: a
      * space (not a line break) or a closing mark. A picked word then holds its space (iPhone Hex

@@ -99,7 +99,7 @@ internal class SwipeDecoder(val model: TypingModel, val parameters: Parameters =
     }
 
     /** A reading: the word as the model spells it (lowercase, with its accents), or an extra word as given. */
-    data class Candidate(val text: String, val cost: Double)
+    data class Candidate(val text: String, val cost: Double, val geo: Double = cost, val lm: Double = 0.0, val lmWeight: Double = 1.0)
     data class Reading(val candidates: List<Candidate>, val scored: Int)
 
     /** Words read beside the model's, each with its own cost (-ln P): English contractions, which Google
@@ -261,16 +261,18 @@ internal class SwipeDecoder(val model: TypingModel, val parameters: Parameters =
         val order = pool.indices.sortedWith(compareBy { quick[it] })
 
         val previousWord = previous?.let { model.index(it.lowercase()) } ?: -1
-        val scored = ArrayList<Pair<Int, Double>>()
+        val scored = ArrayList<Candidate>()
         for (q in order.take(max(limit, p.shortlist))) {
             val c = pool[q]
             val word = words[c]
             if (word >= 0 && model.neverSuggest.blocksFollowing(word, swears, previousWord)) continue
-            scored.add(word to spatial(c, aligned = true) + p.lmWeight * lmCost(word, previousWord, extras))
+            val geo = spatial(c, aligned = true)
+            val lmVal = lmCost(word, previousWord, extras)
+            val text = if (word >= 0) model.text(word) else extras!!.texts[-1 - word]
+            scored.add(Candidate(text, geo + p.lmWeight * lmVal, geo, lmVal, p.lmWeight))
         }
-        scored.sortBy { it.second }
-        val candidates = scored.take(limit).map { (word, cost) -> Candidate(if (word >= 0) model.text(word) else extras!!.texts[-1 - word], cost) }
-        return Reading(candidates, words.size)
+        scored.sortBy { it.cost }
+        return Reading(scored.take(limit), words.size)
     }
 
     /** -ln P(word | previous) with the unigram backoff, as the tap decoder's; an extra word's own cost when lower. */
@@ -633,14 +635,15 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
         decoder.extra = if (words.isEmpty()) null else SwipeDecoder.ExtraWords(model, words)
     }
 
-    fun decode(xs: DoubleArray, ys: DoubleArray, times: DoubleArray?, count: Int, grid: KeyGrid, previous: String?, limit: Int) =
-        decoder.read(xs, ys, times, count, grid, previous, limit)
+    fun decode(xs: DoubleArray, ys: DoubleArray, times: DoubleArray?, count: Int, grid: KeyGrid, previous: String?, limit: Int,
+               neural: TypingLMSnapshot? = null): SwipeDecoder.Reading {
+        val poolLimit = if (neural != null) max(limit, SwipeNeuralBlend.CANDIDATE_LIMIT) else limit
+        return decoder.read(xs, ys, times, count, grid, previous, poolLimit)
+    }
 
-    /** The readings best first once a rare name or abbreviation costs [NAME_COST] more (iPhone's `SwipeTyping.ranked`):
-     * the model's lowercase list holds names ("kent", "ut") a loose swipe of a common word could read as, and they
-     * would go in capitalised mid-sentence. Common ones ("john", "york") and your own words cost nothing more, and nor
-     * does any in English, whose model holds SCOWL's names at their own counts (benchmark/typing/README.md › Swipe typing). */
-    fun ranked(candidates: List<SwipeDecoder.Candidate>): List<String> {
+    /** The readings best first once a rare name or abbreviation costs [NAME_COST] more (iPhone's `SwipeTyping.ranked`),
+     * optionally re-ranked with [neural] (`HexTypingLM-38M` sentence-aware swipe, #3532). */
+    fun ranked(candidates: List<SwipeDecoder.Candidate>, neural: TypingLMSnapshot? = null): List<String> {
         fun rareName(text: String): Boolean {
             // German's capitals list marks its nouns, not names, and English's names are words at their own counts.
             if (model.language == "de" || model.language == "en") return false
@@ -649,9 +652,13 @@ internal class SwipeReader(private val spatial: SpatialDecoder) {
             val i = model.index(text)
             return i < 0 || model.unigramCost(i) > COMMON_NAME_COST
         }
-        return candidates.withIndex().sortedWith(compareBy<IndexedValue<SwipeDecoder.Candidate>> {
+        val base = candidates.withIndex().sortedWith(compareBy<IndexedValue<SwipeDecoder.Candidate>> {
             it.value.cost + if (rareName(it.value.text)) NAME_COST else 0.0
-        }.thenBy { it.index }).map { it.value.text }
+        }.thenBy { it.index }).map {
+            if (rareName(it.value.text)) it.value.copy(cost = it.value.cost + NAME_COST) else it.value
+        }
+        val finalRanked = if (neural != null) SwipeNeuralBlend.rerank(base, model, neural, spatial.personal) else base
+        return finalRanked.map { it.text }
     }
 
     companion object {

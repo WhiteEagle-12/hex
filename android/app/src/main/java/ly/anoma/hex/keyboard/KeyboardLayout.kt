@@ -83,8 +83,13 @@ internal data class KeyboardPage(
     /** What the bottom row's period key types: . on the letters and ?123, and =<'s >. */
     val periodText: String get() = if (symbols && more && !swiftKey) ">" else "."
 
-    /** The ten digits above the letter rows while the number row shows; ?123 and the pads keep their own. */
-    val digits: String? get() = if (numberRow && !symbols && pad == null) KeyboardLetters.DIGITS else null
+    /** The top band while Number row is on: 1–0 on letters and =<, and brackets/operators on ?123 (#3366). */
+    val digits: String? get() = when {
+        !numberRow || pad != null -> null
+        !symbols || more -> KeyboardLetters.DIGITS
+        !swiftKey -> KeyboardLetters.SYMBOL_BAND
+        else -> null
+    }
 
     /** Row 1's digit corner hint, or none while the number row already shows the digit. */
     fun hint(row: Int, index: Int): Char? = if (digits != null) null else KeyboardLetters.digit(row, index)

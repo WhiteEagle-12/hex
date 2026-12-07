@@ -1,15 +1,24 @@
 package ly.anoma.hex.speech
 
-/** The model a dictation runs on: today's ([Standard]) or Labs › Faster English dictation's ([English]). */
-internal enum class Engine { Standard, English }
+/** The model a dictation runs on: today's ([Standard]), Labs › Faster English dictation's ([English]),
+ * or Labs › 14-language speech model's ([CohereNano]). */
+internal enum class Engine { Standard, English, CohereNano }
 
-/** Faster English dictation takes English, and only English, decided from the options captured when the dictation
- * started, so changing the language before it finishes doesn't move it. Paste in English (translating Spanish) stays
- * with today's model: the faster one only writes the English it hears. So does Automatic choosing among several
- * languages (Labs › Automatic listens for the language): which one was spoken is known only once today's model heard it. */
-internal fun engineFor(options: SpeechOptions): Engine =
-    if (options.fastEnglish && options.spoken == DictationLanguage.English && !options.translate && options.candidates.size <= 1)
-        Engine.English else Engine.Standard
+/** The 14 languages Cohere Transcribe 2.0 Nano supports natively. */
+internal val COHERE_NANO_LANGUAGES = setOf("en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko")
+
+/** Chooses the speech engine from options captured when the dictation started. */
+internal fun engineFor(options: SpeechOptions): Engine {
+    if (options.cohereNano && !options.translate) {
+        val supported = if (options.candidates.size <= 1) options.spoken.code in COHERE_NANO_LANGUAGES
+        else options.candidates.all { it.code in COHERE_NANO_LANGUAGES }
+        if (supported) return Engine.CohereNano
+    }
+    if (options.fastEnglish && options.spoken == DictationLanguage.English && !options.translate && options.candidates.size <= 1) {
+        return Engine.English
+    }
+    return Engine.Standard
+}
 
 /** Why the faster model couldn't run: no verified file (missing, or failing its SHA-256), Android short of memory for
  * it (before loading it, or its load ran out), or a load that failed otherwise. */
@@ -45,9 +54,12 @@ internal data class Decoded(val text: String?, val ran: RanOn = RanOn.Standard, 
 /** Runs the faster model on [pcm] when [engine] says so. When it can't, or it fails, the same audio goes to today's
  * model, so nothing said is lost; only a dictation the person discarded ([abandoned]) is not tried again. */
 internal fun transcribe(engine: Engine, pcm: ShortArray, count: Int, abandoned: () -> Boolean,
-                        english: (ShortArray, Int) -> EnglishResult, standard: (ShortArray, Int) -> String?): Decoded {
+                        english: (ShortArray, Int) -> EnglishResult,
+                        cohere: (ShortArray, Int) -> EnglishResult = { _, _ -> EnglishResult.Unavailable(Unready.NoFile) },
+                        standard: (ShortArray, Int) -> String?): Decoded {
     if (engine == Engine.Standard) return Decoded(standard(pcm, count))
-    return when (val result = english(pcm, count)) {
+    val run = if (engine == Engine.CohereNano) cohere else english
+    return when (val result = run(pcm, count)) {
         is EnglishResult.Text -> Decoded(result.text, RanOn.Faster)
         is EnglishResult.Unavailable -> Decoded(standard(pcm, count), when (result.why) {
             Unready.NoFile -> RanOn.NoFile
