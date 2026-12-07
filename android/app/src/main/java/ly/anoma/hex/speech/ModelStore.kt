@@ -306,7 +306,8 @@ internal class ModelStore private constructor(private val name: String, private 
         repeat(6) {
             val host = target.host.lowercase(java.util.Locale.ROOT)
             if (target.protocol != "https" || target.userInfo != null || target.port !in listOf(-1, 443) ||
-                !(host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co")) throw Failure(Problem.Server)
+                !(host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co" ||
+                    host == "github.com" || host.endsWith(".githubusercontent.com"))) throw Failure(Problem.Server)
             val http = target.openConnection() as HttpsURLConnection
             try {
                 http.instanceFollowRedirects = false
